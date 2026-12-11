@@ -1,0 +1,225 @@
+#!/usr/bin/env node
+// Usage:
+//   node sim/cli.mjs --enemy "Trebuchet" [--speedup] [--eraser|--no-eraser] [--set attack=1e6 ...]
+//   node sim/cli.mjs --plan [--all] [--eraser-whatif]   time to first win for every unbeaten sketch
+//   node sim/cli.mjs --scan [--fights 100]              quick win % against every sketch
+//   node sim/cli.mjs --list
+//   node sim/cli.mjs --selftest                         check the simulator against the installed game + your save
+// Paths are found automatically; override with --save <slot-N.json> and --game <app.asar>.
+// Common: --threads 8  --seed N  --precision 0.10  --time-limit 60  --horizon-hours 24  --cap-minutes 30  --fights N
+import { loadEngine, resolveEnemy, ARTIST_ID } from './engine.mjs';
+import { Pool } from './pool.mjs';
+import { findGameAsar, findSave, slotFromPath } from './paths.mjs';
+import { resolveEngine, shortBuild } from './sync.mjs';
+import { runSelftest, formatChecks } from './selftest.mjs';
+import { fileURLToPath } from 'node:url';
+import { availableParallelism } from 'node:os';
+import { dirname, join } from 'node:path';
+
+if (Number(process.versions.node.split('.')[0]) < 20) { console.log(`Node ${process.version} is too old: install Node 20 or newer (see README).`); process.exit(1); }
+const here = dirname(fileURLToPath(import.meta.url));
+const args = process.argv.slice(2);
+const opt = (name, def) => { const i = args.indexOf('--' + name); return i >= 0 ? args[i + 1] : def; };
+const flag = (name) => args.includes('--' + name);
+// Output piped into something that stops reading early (e.g. `| head`): just exit.
+process.stdout.on('error', e => { if (e.code === 'EPIPE') process.exit(0); throw e; });
+const log = console.log;
+const fail = (msg) => { log(msg); process.exit(1); };
+
+// Save: --save, else found under your Windows profile (the slot the game last used).
+const found = opt('save') ? { path: opt('save'), slot: slotFromPath(opt('save')) } : findSave();
+if (!found) fail("Can't find a Rejected Draft save under C:\\Users\\*\\AppData\\Roaming\\Rejected Draft\\saves. Pass --save <path to slot-N.json>.");
+const { path: savePath, slot } = found;
+
+// Game code: kept in step with the installed game (see sim/sync.mjs).
+let sync;
+try {
+  sync = resolveEngine({ asarPath: opt('game') ?? findGameAsar(), engineRoot: join(here, '..', 'engine'), savePath, slot, log });
+} catch (e) { fail(`${e.message}${e.checks ? '\n' + formatChecks(e.checks) : ''}`); }
+const engineDir = sync.engineDir;
+if (sync.status === 'synced' && !flag('selftest')) log(`✓ Self-test passed on the new game build; now using it.\n${formatChecks(sync.checks)}\n`);
+if (sync.status === 'sync-failed') log(`⚠ The game updated (build ${shortBuild(sync.installed)}) but the simulator doesn't work with it yet:\n${formatChecks(sync.checks)}\n⚠ Still using the previous game build (${shortBuild(sync.build)}): numbers may not match the current game; the simulator needs updating for this game version (see README: When the game updates).\n`);
+if (sync.status === 'no-game') log(`⚠ Couldn't find the game install (pass --game <path to app.asar>); using game build ${shortBuild(sync.build)}, which may be out of date.\n`);
+
+if (flag('selftest')) {
+  const r = await runSelftest({ engineDir, savePath, slot });
+  log(`Self-test · game build ${shortBuild(sync.build)} · save slot ${slot} (${savePath})`);
+  log(formatChecks(r));
+  log(r.ok ? 'All checks passed.' : 'Some checks failed: the simulator needs updating for this game version (see README: When the game updates).');
+  process.exit(r.ok ? 0 : 1);
+}
+const capMin = Number(opt('cap-minutes', 30));
+// Default: half the CPU's hardware threads, leaving room for the game and everything else.
+const threads = Number(opt('threads', Math.max(1, Math.floor(availableParallelism() / 2))));
+const seed = Number(opt('seed', Math.floor(Math.random() * 2 ** 31)));
+const precision = Number(opt('precision', 0.10));
+const timeLimitS = Number(opt('time-limit', 60));
+const horizonH = Number(opt('horizon-hours', 24));
+const fixedFights = opt('fights') ? Number(opt('fights')) : undefined;
+const speedup = flag('speedup');
+const overrides = {};
+args.forEach((a, i) => { if (a === '--set') { const [k, v] = args[i + 1].split('='); overrides[k] = v; } });
+
+console.log = console.info = console.warn = () => {};
+const { store, table, blockedWrites, baseline, deathCooldownSeconds, gallery } = await loadEngine({ savePath, engineDir, slot });
+const baselineErased = new Set(baseline.erasedSketchIds);
+// Apply the simulated speedup setting (--speedup, default off) here too, as the workers do: the
+// game treats speedup as active whenever the save has time left on it, which would otherwise make
+// the header's death cooldown follow the in-game state instead of the simulation.
+store.setState({ activeBattleSpeedupRemainingSeconds: speedup ? 1e9 : 0 });
+
+// ---------- formatting ----------
+const fmt = s => !isFinite(s) ? '∞' : s < 90 ? `${s.toFixed(1)} s` : s < 5400 ? `${(s / 60).toFixed(1)} min` : s < 86400 * 2 ? `${(s / 3600).toFixed(1)} h` : `${(s / 86400).toFixed(1)} d`;
+const pct = p => p === 0 ? '0%' : p < 0.0001 ? '<0.01%' : `${(p * 100).toFixed(p < 0.001 ? 3 : p < 0.1 ? 2 : 1)}%`;
+const name = id => id === ARTIST_ID ? `The Artist (${baseline.multiverse?.currentUniverseId})` : table[id]?.name ?? id;
+const horizonLabel = `${horizonH} h`;
+// Time column: a lower bound when beyond the horizon or no wins, else the estimate (± shown if short of target).
+const timeCell = r => r.beyondHorizon ? `> ${horizonLabel} (50%)` : r.zero ? `> ${fmt(r.Ebest)}` : fmt(r.E);
+// Time by which you have a q chance of a first win. Lower bound ("> X") when there were no wins
+// or the sketch was cut off at the horizon.
+const bound = r => r.beyondHorizon || r.zero;
+const qCell = (r, q) => {
+  const v = { 50: bound(r) ? r.q50best : r.q50, 90: bound(r) ? r.q90best : r.q90, 99: bound(r) ? r.q99best : r.q99 }[q];
+  return (bound(r) ? '> ' : '') + fmt(v);
+};
+// Shown when a row's estimate is short of the target: fixed --fights, the time limit, or worse than target.
+const precCell = r => r.beyondHorizon || r.zero ? '' : (r.stop === 'fixed' || r.stop === 'time-limit' || r.relErr > precision * 1.05) ? `±${Math.round(r.relErr * 100)}%` : '';
+const q50Cell = r => qCell(r, 50) + (precCell(r) ? ` ${precCell(r)}` : '');
+const flags = r => [r.timeouts ? `⚠ ${r.timeouts} fights > ${capMin} min` : '', r.stop === 'time-limit' ? '⏱ time limit' : ''].filter(Boolean).join('  ');
+const header = () => {
+  const syncNote = { 'in-sync': 'matches installed game', synced: 'just updated', 'sync-failed': '⚠ OUT OF DATE', 'no-game': '⚠ install not found' }[sync.status];
+  log(`Game build ${shortBuild(sync.build)} (${syncNote}) · save slot ${slot}`);
+  const ps = store.getState().playerStats;
+  log(`Universe ${baseline.multiverse?.currentUniverseId} · time acceleration ${baseline.fundamentals.timeAcceleration}× · battle speedup ${speedup ? `ON (${baseline.fundamentals.battleSpeedupRate}×)` : 'off'} · death cooldown ${deathCooldownSeconds().toFixed(1)} s (Swift Recovery lv ${Number(baseline.skillLevels?.['fund-3'] ?? 0)})`);
+  log(`Your effective stats: HP ${Number(ps.maxHp).toExponential(3)}  ATK ${Number(ps.attack).toExponential(3)}  swing ${Number(ps.attackSpeed).toFixed(0)} ms` + (Object.keys(overrides).length ? `   overrides: ${JSON.stringify(overrides)}` : ''));
+  log(`Simulation: ${threads} threads · seed ${seed} · ${fixedFights ? `${fixedFights} fights each` : `target ±${Math.round(precision * 100)}% · stop if 50% time > ${horizonLabel} · ${timeLimitS} s limit per sketch`}`);
+  log('');
+};
+const legend = (rows) => {
+  log('50% / 90% / 99%: time by which you have that chance of a win (your next win, for sketches you\'ve already beaten), attempting back to back.');
+  if (rows.some(r => bound(r))) log(`"> X": takes at least X, likely longer${rows.some(r => r.beyondHorizon) ? `; simulation stopped early once it was clearly over ${horizonLabel}` : ' (too few wins in the simulation to say more)'}.`);
+  if (rows.some(r => precCell(r))) log(`±N% after a 50% time: that row's times are less precise than the ±${Math.round(precision * 100)}% target (time limit or fixed --fights). All other times are within ±${Math.round(precision * 100)}% (95% confidence).`);
+  else log(`All times are within ±${Math.round(precision * 100)}% (95% confidence) unless shown as a lower bound.`);
+  if (rows.some(r => r.timeouts)) log(`⚠ Fights longer than ${capMin} min were counted as losses — rerun with --cap-minutes ${capMin * 4}.`);
+};
+// Silent unless game code tried to write to the save (blocked; nothing reached the disk).
+const footer = () => { if (blockedWrites.length) log(`\n⚠ Game code tried to write to the save: ${[...new Set(blockedWrites)].join(', ')}. Blocked — your save is untouched — but this means the game changed and the simulator needs updating for this game version (see README: When the game updates).`); };
+
+if (flag('list')) {
+  log(Object.values(table).map(e => `${e.id.padEnd(28)} ${String(e.name).padEnd(30)} ${e.rarity}`).join('\n'));
+  process.exit(0);
+}
+
+const pool = new Pool(threads, { savePath, engineDir, slot, keepCombatLog: flag('keep-combat-log') });
+const sim = (enemyId, erased, extra = {}) => pool.simulate({
+  enemyId, erased, speedup, overrides, seed, capMs: capMin * 60e3, fixedFights,
+  targetRelErr: precision, horizonS: horizonH * 3600, timeLimitS, ...extra,
+});
+const t0 = performance.now();
+const done = async () => { log(`[${((performance.now() - t0) / 1000).toFixed(1)} s total]`); footer(); await pool.close(); process.exit(0); };
+
+if (flag('scan')) {
+  header();
+  const per = fixedFights ?? 100;
+  const out = [];
+  for (const id of Object.keys(table)) { try { out.push({ id, ...(await sim(id, undefined, { fixedFights: per })) }); } catch { /* sketch can't be challenged */ } }
+  out.sort((a, b) => b.p - a.p || a.E - b.E);
+  log('win%     avg win   wins-this-run  sketch');
+  for (const r of out) log(`${pct(r.p).padStart(7)}  ${isNaN(r.W) ? '      -' : fmt(r.W).padStart(8)}  ${String(baseline.sketchVictories?.[r.id] ?? 0).padStart(8)}       ${name(r.id)}  ${flags(r)}`);
+  await done();
+}
+
+if (flag('plan')) {
+  header();
+  // Gallery order (the game's default sort), including sketches past your lookahead;
+  // the Artist last. --all: every sketch in the game, in master-list order.
+  // Every sketch you can still win against: unbeaten, or beaten but not yet maxed
+  // (for those, the times are time to your next win).
+  const maxV = baseline.fundamentals.maxVictories;
+  const wins = id => baseline.sketchVictories?.[id] || 0;
+  const unbeaten = id => table[id] && wins(id) < maxV;
+  const sectionOf = {};
+  const targets = [];
+  const addSection = (list, sec) => { for (const id of list) if (unbeaten(id) && !(id in sectionOf)) { sectionOf[id] = sec; targets.push(id); } };
+  if (flag('all')) { addSection(gallery.masterOrder, 'all'); addSection(Object.keys(table), 'all'); }
+  else { addSection(gallery.visible, 'gallery'); addSection(gallery.beyond, 'gallery'); }
+  // The Artist joins the plan when it's unlocked and not yet defeated in this universe
+  // (easy mode: whenever it can be challenged).
+  const mv = baseline.multiverse ?? {};
+  const easy = baseline.gameMode === 'easy';
+  const artistAvailable = easy ? (mv.currentUniverseArtistUnlocked || baseline.easyArtistDefeats > 0) : (mv.currentUniverseArtistUnlocked && !mv.currentUniverseArtistDefeated);
+  if (artistAvailable) { targets.push(ARTIST_ID); sectionOf[ARTIST_ID] = 'artist'; }
+  const sectionTitle = {};
+  const usesAllowed = 1 + (baseline.fundamentals.preciseEraserUses || 0);
+  const compareEraser = baseline.preciseEraserUnlocked || flag('eraser-whatif');
+  if (compareEraser) log(`Precise Eraser: ${baseline.preciseEraserUnlocked ? 'unlocked' : 'not unlocked (what-if via --eraser-whatif)'} · ${baselineErased.size}/${usesAllowed} used this run${baselineErased.size ? ` (${[...baselineErased].map(name).join(', ')})` : ''}`);
+  else log('Precise Eraser not unlocked in this save: eraser comparison skipped (--eraser-whatif to force it).');
+  const count = sec => targets.filter(id => sectionOf[id] === sec).length;
+  log(flag('all')
+    ? `Simulating ${count('all')} sketches not yet maxed (whole game)${artistAvailable ? ' + The Artist' : ''} …\n`
+    : `Simulating ${count('gallery')} sketches not yet maxed in your current redraw (gallery order)${artistAvailable ? ' + The Artist' : ''} …\n`);
+
+  // For ordering/"time saved": the estimate, or the lower bound when there were no wins / beyond the horizon.
+  const rows = [];
+  for (const id of targets) {
+    let without, withE = null;
+    try {
+      without = await sim(id, compareEraser ? false : undefined);
+      // The eraser is a gallery-card tool; the Artist isn't offered it, so no comparison there.
+      if (compareEraser) withE = id === ARTIST_ID ? { na: true } : await sim(id, true);
+    } catch { continue; }
+    rows.push({ id, section: sectionOf[id], without, withE });
+  }
+  // Rows stay in gallery order; print each section under its own heading.
+  const printSections = (printRow, width) => {
+    let last;
+    for (const r of rows) {
+      if (r.section !== last && sectionTitle[r.section]) { if (last !== undefined) log(''); log(`· ${sectionTitle[r.section]}`); }
+      last = r.section;
+      printRow(r);
+    }
+  };
+
+  if (!compareEraser) {
+    const c = 'sketch'.padEnd(26) + 'win/fight'.padStart(10) + '50%'.padStart(16) + '90%'.padStart(12) + '99%'.padStart(12) + 'fights'.padStart(11) + 'secs'.padStart(7);
+    log(c); log('─'.repeat(c.length));
+    printSections(r => { const w = r.without; log(name(r.id).slice(0, 25).padEnd(26) + pct(w.p).padStart(10) + q50Cell(w).padStart(16) + qCell(w, 90).padStart(12) + qCell(w, 99).padStart(12) + w.n.toLocaleString().padStart(11) + w.seconds.toFixed(1).padStart(7) + '  ' + flags(w)); });
+    log(''); legend(rows.map(r => r.without));
+    await done();
+  }
+
+  const three = x => q50Cell(x).padStart(16) + qCell(x, 90).padStart(11) + qCell(x, 99).padStart(11);
+  log(''.padEnd(26) + '── no eraser '.padEnd(48, '─') + '   ' + '── with eraser '.padEnd(48, '─'));
+  const c = 'sketch'.padEnd(26) + 'win/fight'.padStart(10) + '50%'.padStart(16) + '90%'.padStart(11) + '99%'.padStart(11) + ' │ ' + 'win/fight'.padStart(10) + '50%'.padStart(16) + '90%'.padStart(11) + '99%'.padStart(11);
+  log(c); log('─'.repeat(c.length));
+  printSections(r => {
+    const left = name(r.id).slice(0, 25).padEnd(26) + pct(r.without.p).padStart(10) + three(r.without) + ' │ ';
+    if (r.withE.na) { log(left + '(eraser not applicable)'.padStart(48) + '  ' + flags(r.without)); return; }
+    log(left + pct(r.withE.p).padStart(10) + three(r.withE) + '  ' + [flags(r.without), flags(r.withE)].filter(Boolean).join(' '));
+  });
+  log(''); legend(rows.flatMap(r => [r.without, r.withE]).filter(x => x && !x.na));
+  await done();
+}
+
+// single sketch
+const enemyId = resolveEnemy(table, opt('enemy', ''));
+header();
+const r = await sim(enemyId, flag('eraser') ? true : flag('no-eraser') ? false : undefined);
+const e = { name: name(enemyId), rarity: table[enemyId]?.rarity ?? 'artist' };
+const erasedNow = flag('eraser') || (!flag('no-eraser') && baselineErased.has(enemyId));
+log(`Sketch: ${e.name} (${enemyId}, ${e.rarity})   Precise Eraser: ${erasedNow ? 'applied' : 'no'}   enemy HP at start: ${Number(r.enemyHp).toExponential(3)}`);
+log(`Win chance:            ${pct(r.p)}  (95% CI ${pct(r.lo)}–${pct(r.hi)}, ${r.n.toLocaleString()} fights in ${r.seconds.toFixed(1)} s)`);
+log(`Avg winning fight:     ${isNaN(r.W) ? '— (no wins in simulation)' : fmt(r.W)}`);
+log(`Avg losing fight:      ${fmt(r.lossAvg)} + ${r.cooldown.toFixed(1)} s death cooldown`);
+if (r.beyondHorizon) log(`Time to 1st win:       > ${horizonLabel} even for a 50% chance (95% confident), stopped early. Fastest plausible median: ${fmt(r.q50best)}`);
+else if (r.zero) log(`Time to 1st win:       no wins in simulation; 95% lower bounds: 50% > ${fmt(r.q50best)}, 90% > ${fmt(r.q90best)}, 99% > ${fmt(r.q99best)}`);
+else {
+  log(`Time to first win (attempting back to back), ±${Math.round(r.relErr * 100)}% at 95% confidence:`);
+  log(`  50% chance within ${fmt(r.q50)}`);
+  log(`  90% chance within ${fmt(r.q90)}`);
+  log(`  99% chance within ${fmt(r.q99)}`);
+  log(`  (average ${fmt(r.E)})`);
+}
+if (r.timeouts) log(`\n⚠ ${r.timeouts} of ${r.n} fights ran past ${capMin} min and were counted as losses — estimate is unreliable; rerun with --cap-minutes ${capMin * 4}`);
+if (r.stop === 'time-limit') log(`\n⏱ Stopped at the ${timeLimitS} s time limit before reaching ±${Math.round(precision * 100)}%; use --time-limit to run longer.`);
+await done();
