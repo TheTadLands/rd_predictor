@@ -59,6 +59,7 @@ function run(reason, snap) {
     if (code !== 0 && /Save did not load/.test(out)) {  // caught the game mid-write: try again
       pending = reason; return;
     }
+    if (code !== 0 && !last) { process.stdout.write(out); process.exit(1); }  // e.g. a typo in the options
     last = snap;
     process.stdout.write('\x1b[2J\x1b[H');
     process.stdout.write(`rd watch · updated ${clock()} (${reason}) · reruns after a win, meditation change or new redraw · Ctrl+C to stop\n\n${out}`);

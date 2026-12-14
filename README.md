@@ -81,8 +81,22 @@ All options:
     --game <path>           use a specific game install (…/Rejected Draft/resources/app.asar)
     --keep-combat-log       run the game's combat log too (slower; same results)
 
+**Stat names for `--set`** (your effective stats, after all multipliers; chances are in
+percent, so 6.9 means 6.9%; attackSpeed is milliseconds per swing, lower is faster):
+maxHp, attack, attackSpeed, armor, armorPen, accuracy, regen, lifesteal, dodge, critChance,
+critDmg, execute, berserk, parry, parryDmg, glancingBlow, counter, blockChance, blockAmount,
+multiStrikeChance, hasteChance, leapChance, energyWaveChance, absorb, minDamage, maxDamage, and
+the status chances (bleedChance, burnChance, burnDamage, poisonChance, plagueChance,
+hinderChance, slowChance, frailtyChance, freezeChance, hypnotizeChance, woundChance,
+paralysisChance, grappleChance, …). A misspelled name is rejected with a suggestion.
+
+**Mistakes are caught before anything runs**: an unknown or misspelled option, a missing or
+invalid value, an unknown sketch name (with suggestions), or a name with spaces that isn't in
+quotes all stop with a message saying what to fix.
+
 ## Reading the output
-The header shows what the run is based on: game version, save slot, universe, time
+The header shows what the run is based on: game version, save slot, when the game wrote that
+save (e.g. "save from 2026-12-13 21:41:21 (51 s ago)"), universe, time
 acceleration, battle speedup, death cooldown (from Swift Recovery), and your effective stats.
 
     sketch          win/fight       50%       90%       99%     fights   secs

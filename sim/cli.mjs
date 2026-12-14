@@ -7,7 +7,7 @@
 //   node sim/cli.mjs --selftest                         check the simulator against the installed game + your save
 // Paths are found automatically; override with --save <slot-N.json> and --game <app.asar>.
 // Common: --threads 8  --seed N  --precision 0.10  --time-limit 60  --horizon-hours 24  --cap-minutes 30  --fights N
-import { loadEngine, resolveEnemy, ARTIST_ID } from './engine.mjs';
+import { loadEngine, resolveEnemy, closest, ARTIST_ID } from './engine.mjs';
 import { Pool } from './pool.mjs';
 import { findGameAsar, findSave, slotFromPath } from './paths.mjs';
 import { resolveEngine, shortBuild } from './sync.mjs';
@@ -21,6 +21,44 @@ const here = dirname(fileURLToPath(import.meta.url));
 const args = process.argv.slice(2);
 const opt = (name, def) => { const i = args.indexOf('--' + name); return i >= 0 ? args[i + 1] : def; };
 const flag = (name) => args.includes('--' + name);
+
+// ---------- check the command line before doing anything ----------
+// Every option, with what its value must be. A mistake stops the run with a plain message
+// instead of being silently ignored.
+const VALUE_OPTIONS = {
+  enemy: 'text', save: 'text', game: 'text', set: 'text', 'assume-maxed': 'text',
+  threads: 'whole number ≥ 1', fights: 'whole number ≥ 1', seed: 'whole number ≥ 0',
+  precision: 'number between 0 and 1', 'time-limit': 'number > 0', 'horizon-hours': 'number > 0', 'cap-minutes': 'number > 0',
+};
+const FLAG_OPTIONS = ['plan', 'scan', 'list', 'selftest', 'all', 'speedup', 'eraser', 'no-eraser', 'eraser-whatif', 'keep-combat-log'];
+const valueOk = (kind, v) => {
+  const n = Number(v);
+  if (kind === 'text') return true;
+  if (!Number.isFinite(n)) return false;
+  if (kind.startsWith('whole number')) return Number.isInteger(n) && n >= (kind.endsWith('0') ? 0 : 1);
+  if (kind.startsWith('number between')) return n > 0 && n < 1;
+  return n > 0;
+};
+const usageError = (msg) => { console.log(`${msg}\nSee rd help, or README.md for every option.`); process.exit(1); };
+for (let i = 0; i < args.length; i++) {
+  const a = args[i];
+  if (!a.startsWith('--')) {
+    usageError(`Unexpected "${a}". If it's part of a name with spaces, put the name in quotes, e.g. --assume-maxed "patchy ken".`);
+  }
+  const name = a.slice(2);
+  if (FLAG_OPTIONS.includes(name)) continue;
+  const kind = VALUE_OPTIONS[name];
+  if (!kind) {
+    const near = closest(name, [...FLAG_OPTIONS, ...Object.keys(VALUE_OPTIONS)]);
+    usageError(`Unknown option --${name}.${near.length ? ` Did you mean --${near[0]}?` : ''}`);
+  }
+  const v = args[i + 1];
+  if (v === undefined || (v.startsWith('--') && kind === 'text')) usageError(`--${name} needs a value.`);
+  if (!valueOk(kind, v)) usageError(`--${name} ${v}: must be a ${kind}.`);
+  if (name === 'set' && !/^[^=]+=[^=]+$/.test(v)) usageError(`--set ${v}: write it as stat=value, e.g. --set attack=5e5.`);
+  i++;
+}
+if (!['plan', 'scan', 'list', 'selftest'].some(flag) && !opt('enemy')) usageError('Nothing to simulate: name a sketch, or use plan / scan / list / selftest.');
 // Output piped into something that stops reading early (e.g. `| head`): just exit.
 process.stdout.on('error', e => { if (e.code === 'EPIPE') process.exit(0); throw e; });
 const log = console.log;
@@ -61,10 +99,20 @@ const overrides = {};
 args.forEach((a, i) => { if (a === '--set') { const [k, v] = args[i + 1].split('='); overrides[k] = v; } });
 
 console.log = console.info = console.warn = () => {};
-const { store, table, blockedWrites, baseline, deathCooldownSeconds, gallery, assumeMaxedNow } = await loadEngine({ savePath, engineDir, slot });
+const { store, table, blockedWrites, baseline, deathCooldownSeconds, gallery, assumeMaxedNow, saveText, savedAt } = await loadEngine({ savePath, engineDir, slot });
 // What-if: --assume-maxed <sketch> (repeatable) = as if you already had all its victories and their stat rewards.
 const assumeMaxed = [];
-args.forEach((a, i) => { if (a === '--assume-maxed') assumeMaxed.push(resolveEnemy(table, args[i + 1] ?? '')); });
+const findSketch = (query, what) => { try { return resolveEnemy(table, query); } catch (e) { fail(`${what}: ${e.message}`); } };
+args.forEach((a, i) => { if (a === '--assume-maxed') assumeMaxed.push(findSketch(args[i + 1], '--assume-maxed')); });
+// --set: the stat must be one of your combat stats, and the value a number.
+const statNames = Object.keys(baseline.playerStats).filter(k => typeof baseline.playerStats[k]?.toNumber === 'function');
+for (const [k, v] of Object.entries(overrides)) {
+  if (!statNames.includes(k)) {
+    const near = closest(k.toLowerCase(), statNames.map(s => s.toLowerCase())).map(l => statNames.find(s => s.toLowerCase() === l));
+    fail(`--set ${k}=${v}: there's no stat called "${k}".${near.length ? ` Did you mean ${near[0]}?` : ''} (Names are listed in README.md.)`);
+  }
+  if (!Number.isFinite(Number(v))) fail(`--set ${k}=${v}: the value must be a number, e.g. ${k}=5e5.`);
+}
 const maxedAdded = {};
 for (const id of assumeMaxed) {
   if (id === ARTIST_ID) fail('--assume-maxed works for sketches, not the Artist.');
@@ -94,9 +142,18 @@ const qCell = (r, q) => {
 const precCell = r => r.beyondHorizon || r.zero ? '' : (r.stop === 'fixed' || r.stop === 'time-limit' || r.relErr > precision * 1.05) ? `±${Math.round(r.relErr * 100)}%` : '';
 const q50Cell = r => qCell(r, 50) + (precCell(r) ? ` ${precCell(r)}` : '');
 const flags = r => [r.timeouts ? `⚠ ${r.timeouts} fights > ${capMin} min` : '', r.stop === 'time-limit' ? '⏱ time limit' : ''].filter(Boolean).join('  ');
+// "save from 2026-12-13 21:40:41 (2 min ago)": when the game wrote the save this run is based on.
+const savedAtLabel = () => {
+  if (!savedAt) return 'save time unknown';
+  const t = new Date(savedAt), pad = n => String(n).padStart(2, '0');
+  const stamp = `${t.getFullYear()}-${pad(t.getMonth() + 1)}-${pad(t.getDate())} ${pad(t.getHours())}:${pad(t.getMinutes())}:${pad(t.getSeconds())}`;
+  const ago = Math.max(0, (Date.now() - savedAt) / 1000);
+  const agoText = ago < 60 ? `${Math.round(ago)} s ago` : ago < 5400 ? `${Math.round(ago / 60)} min ago` : ago < 172800 ? `${(ago / 3600).toFixed(1)} h ago` : `${(ago / 86400).toFixed(1)} d ago`;
+  return `save from ${stamp} (${agoText})`;
+};
 const header = () => {
   const syncNote = { 'in-sync': 'matches installed game', synced: 'just updated', 'sync-failed': '⚠ OUT OF DATE', 'no-game': '⚠ install not found' }[sync.status];
-  log(`Game build ${shortBuild(sync.build)} (${syncNote}) · save slot ${slot}`);
+  log(`Game build ${shortBuild(sync.build)} (${syncNote}) · save slot ${slot} · ${savedAtLabel()}`);
   const ps = store.getState().playerStats;
   log(`Universe ${baseline.multiverse?.currentUniverseId} · time acceleration ${baseline.fundamentals.timeAcceleration}× · battle speedup ${speedup ? `ON (${baseline.fundamentals.battleSpeedupRate}×)` : 'off'} · death cooldown ${deathCooldownSeconds().toFixed(1)} s (Swift Recovery lv ${Number(baseline.skillLevels?.['fund-3'] ?? 0)})`);
   log(`Your effective stats: HP ${Number(ps.maxHp).toExponential(3)}  ATK ${Number(ps.attack).toExponential(3)}  swing ${Number(ps.attackSpeed).toFixed(0)} ms` + (Object.keys(overrides).length ? `   overrides: ${JSON.stringify(overrides)}` : ''));
@@ -126,7 +183,7 @@ if (flag('list')) {
   process.exit(0);
 }
 
-const pool = new Pool(threads, { savePath, engineDir, slot, keepCombatLog: flag('keep-combat-log'), assumeMaxed });
+const pool = new Pool(threads, { savePath, engineDir, slot, keepCombatLog: flag('keep-combat-log'), assumeMaxed, saveText });
 const sim = (enemyId, erased, extra = {}) => pool.simulate({
   enemyId, erased, speedup, overrides, seed, capMs: capMin * 60e3, fixedFights,
   targetRelErr: precision, horizonS: horizonH * 3600, timeLimitS, ...extra,
@@ -225,7 +282,7 @@ if (flag('plan')) {
 }
 
 // single sketch
-const enemyId = resolveEnemy(table, opt('enemy', ''));
+const enemyId = findSketch(opt('enemy', ''), 'Sketch');
 header();
 const r = await sim(enemyId, flag('eraser') ? true : flag('no-eraser') ? false : undefined);
 const e = { name: name(enemyId), rarity: table[enemyId]?.rarity ?? 'artist' };

@@ -17,8 +17,10 @@ export const memStorage = storage;
 // no-op that is recorded (and reported in the output) as a safety net, never sent to disk.
 import { readFileSync } from 'node:fs';
 export const blockedWrites = [];
-export function installSaveBridge(saveFilePath, slot = 1) {
-  const contents = readFileSync(saveFilePath, 'utf8');
+// saveText: the save's contents if already read (workers get the main process's copy, so every
+// thread simulates the same save even if the game autosaves meanwhile). Returns the contents.
+export function installSaveBridge(saveFilePath, slot = 1, saveText) {
+  const contents = saveText ?? readFileSync(saveFilePath, 'utf8');
   const blocked = name => async (...args) => { blockedWrites.push(name); return true; };
   globalThis.electron = {
     saves: {
@@ -32,4 +34,5 @@ export function installSaveBridge(saveFilePath, slot = 1) {
     achievements: { unlock: blocked('achievements.unlock') },
     showNotificationWhenMinimized: () => {},
   };
+  return contents;
 }

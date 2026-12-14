@@ -13,8 +13,11 @@ function disableCombatLog(rec) {
   rec.batchPublication = (fn) => fn();
 }
 
-export async function loadEngine({ savePath, engineDir, slot = 1, keepCombatLog = false, assumeMaxed = [] }) {
-  installSaveBridge(savePath, slot);
+export async function loadEngine({ savePath, engineDir, slot = 1, keepCombatLog = false, assumeMaxed = [], saveText }) {
+  saveText = installSaveBridge(savePath, slot, saveText);
+  // When the game wrote this save (its own record; falls back to the in-game save time).
+  let savedAt = null;
+  try { const env = JSON.parse(saveText.trimStart().startsWith('{') ? saveText : Buffer.from(saveText, 'base64').toString('utf8')); savedAt = env.meta?.savedAt ?? env.state?.lastSaveTime ?? null; } catch { /* unknown */ }
   const g = await locateGame(engineDir); // finds each piece by what it is, not its minified name
   if (!keepCombatLog) disableCombatLog(g.recorder);
   const store = g.store;
@@ -41,7 +44,7 @@ export async function loadEngine({ savePath, engineDir, slot = 1, keepCombatLog 
   // What-if: grant these sketches' remaining victories, as Showdown would (in memory only).
   const assumeMaxedNow = id => grantVictoriesToMax(store, g, id);
   for (const id of assumeMaxed) assumeMaxedNow(id);
-  return { store, table, blockedWrites, baseline: s, deathCooldownSeconds, gallery, assumeMaxedNow };
+  return { store, table, blockedWrites, baseline: s, deathCooldownSeconds, gallery, assumeMaxedNow, saveText, savedAt };
 }
 
 // Adds a sketch's remaining victories up to the max, with their stat rewards, through the same
@@ -78,9 +81,24 @@ export function resolveEnemy(table, query) {
   const hits = Object.values(table).filter(e =>
     e.id.toLowerCase().replace(/[\s_-]+/g, ' ') === q || (e.name || '').toLowerCase() === q);
   if (hits.length === 1) return hits[0].id;
-  const fuzzy = Object.values(table).filter(e => e.id.toLowerCase().includes(q) || (e.name || '').toLowerCase().includes(q));
+  const fuzzy = q ? Object.values(table).filter(e => e.id.toLowerCase().includes(q) || (e.name || '').toLowerCase().includes(q)) : [];
   if (fuzzy.length === 1) return fuzzy[0].id;
-  throw new Error(fuzzy.length ? `Ambiguous enemy "${query}": ${fuzzy.slice(0, 10).map(e => e.name).join(', ')}` : `Unknown enemy "${query}"`);
+  if (fuzzy.length) throw new Error(`"${query}" matches several sketches: ${fuzzy.slice(0, 10).map(e => e.name).join(', ')}${fuzzy.length > 10 ? ', …' : ''}. Use more of the name.`);
+  const close = closest(query.toLowerCase().trim(), Object.values(table).map(e => (e.name || e.id).toLowerCase()), 3);
+  throw new Error(`No sketch called "${query}".${close.length ? ` Did you mean: ${close.map(n => Object.values(table).find(e => (e.name || e.id).toLowerCase() === n).name).join(', ')}?` : ''} (rd list shows every name.)`);
+}
+
+// Up to `n` candidates closest to `word` by edit distance, if reasonably close.
+export function closest(word, candidates, n = 1) {
+  const dist = (a, b) => {
+    const d = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array(b.length).fill(0)]);
+    for (let j = 1; j <= b.length; j++) d[0][j] = j;
+    for (let i = 1; i <= a.length; i++) for (let j = 1; j <= b.length; j++)
+      d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    return d[a.length][b.length];
+  };
+  return [...new Set(candidates)].map(c => [c, dist(word, c)]).filter(([c, d]) => d <= Math.max(2, Math.floor(Math.max(word.length, c.length) / 3)))
+    .sort((a, b) => a[1] - b[1]).slice(0, n).map(([c]) => c);
 }
 
 // Starts a fight the same way the game's Challenge button does and returns its initial combat state.
