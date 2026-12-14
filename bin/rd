@@ -4,6 +4,7 @@
 #   rd soda tab [options]      one sketch (the words before the first --option are its name)
 #   rd artist [options]        the Artist
 #   rd selftest                check it works with your game and save
+#   rd watch [options]         rd plan, rerun after wins / meditation changes (1 h cutoff)
 #   rd scan | rd list | rd help
 # Any --option is passed straight through (e.g. rd plan --speedup, rd loopy --threads 4).
 # Works from anywhere, including through a symlink (e.g. ~/.local/bin/rd -> this file).
@@ -12,8 +13,9 @@ CLI="$HERE/../sim/cli.mjs"
 
 case "${1:-help}" in
   plan|scan|list|selftest) cmd="--$1"; shift; exec node "$CLI" "$cmd" "$@" ;;
+  watch) shift; exec node "$HERE/../sim/watch.mjs" "$@" ;;
   help|-h|--help)
-    sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'
     echo; echo "All options: see README.md in $(readlink -f "$HERE/..")"
     exit 0 ;;
   --*) exec node "$CLI" "$@" ;;

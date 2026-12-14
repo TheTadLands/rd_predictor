@@ -31,6 +31,10 @@ const SIGNATURES = {
   deathCooldown: v => isFn(v) && v.length === 2 && /^\(?\w+,\s*\w+\)?\s*=>\s*\(?\s*\w+\(\w+\)\s*\?\s*\w+\s*\/\s*2\s*:\s*\w+\s*\)?$/.test(src(v)),
   // gallery: master list filtered to this redraw's sketches
   galleryFilter: v => isFn(v) && v.length === 2 && src(v).length < 120 && /new Set\(\w+\)/.test(src(v)) && /\.filter\(\(?\w+\)?=>\w+\.has\(\w+\.id\)\)/.test(src(v)),
+  // reward decay: total reward weight of victories from..from+count (Showdown and wins use it)
+  rewardSpan: v => isFn(v) && v.length === 3 && src(v).includes('Math.log1p') && /1\s*\/\s*\(1\s*\+\s*\(\w+\s*\+\s*\w+\)\s*\*\s*\w+\)/.test(src(v)),
+  // stat definitions (which stats ignore reward decay)
+  statDefs: v => isObj(v) && Object.keys(v).length >= 40 && v.attack && v.maxHp && Object.values(v).some(d => d && typeof d === 'object' && 'isDecayImmune' in d),
   // gallery: how many sketches are shown (last beaten + lookahead)
   galleryCut: v => isFn(v) && v.length === 3 && /Math\.min\(\w+\.length,\s*\w+\s*\+\s*1\s*\+\s*\w+\)/.test(src(v)),
 };
@@ -38,6 +42,7 @@ const SIGNATURES = {
 // Behaviour checks for the small pure helpers, so a look-alike function can't slip through.
 const PROBES = {
   galleryFilter: f => JSON.stringify(f([{ id: 'a' }, { id: 'b' }, { id: 'c' }], ['c', 'a']).map(x => x.id)) === '["a","c"]',
+  rewardSpan: f => Number(f(0, 2, 1)) === 1.5 && Number(f(0, 3, 0)) === 3 && Number(f(5, 0, 1)) === 0,
   galleryCut: f => f([{ id: 'a' }, { id: 'b' }, { id: 'c' }, { id: 'd' }], { b: 1 }, 1) === 3 && f([{ id: 'a' }], {}, 5) === 1,
 };
 

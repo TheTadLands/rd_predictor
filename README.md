@@ -43,12 +43,20 @@ simulator runs has no way to write to it: any attempt is blocked and reported.
     rd plan                   every sketch in your current redraw you haven't maxed (+ the Artist)
     rd soda tab               one sketch, by name (any capitalization; partial names work if unique)
     rd artist                 the Artist
+    rd watch                  rd plan that reruns by itself after wins and meditation changes
     rd scan                   quick win % against every sketch in the game
     rd list                   all sketch names
     rd help
 
 Your stats are read fresh from the save on every run. You can leave the game open while you
 use it: the game autosaves every ~10 seconds, so the simulator sees your latest stats.
+
+**`rd watch`** is for keeping open in a second terminal while you play. It shows the same
+table as `rd plan`, and reruns whenever something that changes your odds happens: a win (in a
+fight or from Showdown), meditating on different stats, beating the Artist, or a new redraw.
+Runs are at least a minute apart. It stops simulating a sketch once even a 50% chance clearly
+takes over an hour (instead of a day); pass `--horizon-hours` to change that. Any `rd plan`
+option works.
 
 Useful options (add after the command, e.g. `rd plan --speedup`):
 
@@ -58,6 +66,8 @@ Useful options (add after the command, e.g. `rd plan --speedup`):
     --precision 0.05        tighter estimates (default 0.10 = ±10%); takes up to ~4× longer
     --time-limit 300        seconds of simulation per sketch before stopping (default 60)
     --threads 4             CPU threads to use (default: half of your CPU's threads)
+    --assume-maxed <sketch> what-if: as if you already had all of a sketch's victories and their
+                            stat rewards (e.g. --assume-maxed "erased face"); can be repeated
     --set attack=5e5        what-if: pretend a stat has this value; can be repeated
     --seed 42               repeat a run exactly (the seed is shown in the header)
 
@@ -93,9 +103,11 @@ acceleration, battle speedup, death cooldown (from Swift Recovery), and your eff
 Only the first win matters for unbeaten sketches: after that, Showdown can grant further
 victories without fighting.
 
-**Precise Eraser**: once unlocked, `rd plan` shows two tables side by side, each sketch with
-and without the eraser, so you can see where it helps most. The line above the table shows how
-many eraser uses you have left this run.
+**Precise Eraser**: while you have eraser uses left this run, `rd plan` shows two tables side
+by side, each sketch with and without the eraser, so you can see where it helps most. Once
+they're all used, it shows one table of each sketch as it stands: the sketches you erased
+(marked "(erased)") with the eraser, the rest without. `--eraser-whatif` brings back the
+side-by-side view. The line above the table shows how many uses you've spent and on which sketches.
 
 **The Artist** is included in `rd plan` while it's unlocked and not yet defeated in your
 current universe, at the difficulty you chose when entering it.
@@ -148,6 +160,10 @@ new game version. `rd selftest` shows which part failed.
   ≈ 0.7×, 2.3× and 4.6× the average time.
 - **Precision**: win chances use Wilson 95% intervals. ±N% covers simulation noise only, not
   luck in your actual grind.
+- **--assume-maxed**: grants the sketch's remaining victories through the game's own Showdown
+  reward function, so reward decay, boosters and universe multipliers apply and your stats are
+  recomputed as the game does. Currency rewards are left out. The header lists every stat that
+  changes, before → after.
 - **Enemy stats**: universe modifiers (e.g. ×1.5 enemy offense) are applied by the game code.
 - **Precise Eraser**: the enemy starts with HP ÷ (2 × the universe's eraser multiplier), and
   its Varnish revive heals half as much. Uses per run = 1 + bonus uses.

@@ -61,7 +61,15 @@ const overrides = {};
 args.forEach((a, i) => { if (a === '--set') { const [k, v] = args[i + 1].split('='); overrides[k] = v; } });
 
 console.log = console.info = console.warn = () => {};
-const { store, table, blockedWrites, baseline, deathCooldownSeconds, gallery } = await loadEngine({ savePath, engineDir, slot });
+const { store, table, blockedWrites, baseline, deathCooldownSeconds, gallery, assumeMaxedNow } = await loadEngine({ savePath, engineDir, slot });
+// What-if: --assume-maxed <sketch> (repeatable) = as if you already had all its victories and their stat rewards.
+const assumeMaxed = [];
+args.forEach((a, i) => { if (a === '--assume-maxed') assumeMaxed.push(resolveEnemy(table, args[i + 1] ?? '')); });
+const maxedAdded = {};
+for (const id of assumeMaxed) {
+  if (id === ARTIST_ID) fail('--assume-maxed works for sketches, not the Artist.');
+  maxedAdded[id] = assumeMaxedNow(id);
+}
 const baselineErased = new Set(baseline.erasedSketchIds);
 // Apply the simulated speedup setting (--speedup, default off) here too, as the workers do: the
 // game treats speedup as active whenever the save has time left on it, which would otherwise make
@@ -92,6 +100,14 @@ const header = () => {
   const ps = store.getState().playerStats;
   log(`Universe ${baseline.multiverse?.currentUniverseId} · time acceleration ${baseline.fundamentals.timeAcceleration}× · battle speedup ${speedup ? `ON (${baseline.fundamentals.battleSpeedupRate}×)` : 'off'} · death cooldown ${deathCooldownSeconds().toFixed(1)} s (Swift Recovery lv ${Number(baseline.skillLevels?.['fund-3'] ?? 0)})`);
   log(`Your effective stats: HP ${Number(ps.maxHp).toExponential(3)}  ATK ${Number(ps.attack).toExponential(3)}  swing ${Number(ps.attackSpeed).toFixed(0)} ms` + (Object.keys(overrides).length ? `   overrides: ${JSON.stringify(overrides)}` : ''));
+  if (assumeMaxed.length) {
+    log(`What-if: as if maxed: ${assumeMaxed.map(id => `${name(id)} (+${maxedAdded[id]} victories${maxedAdded[id] ? '' : ', already maxed'})`).join(', ')}`);
+    const before = baseline.playerStats, num = v => Number(v);
+    const changed = Object.keys(ps).filter(k => typeof ps[k]?.toNumber === 'function' && num(ps[k]) !== num(before[k]));
+    const f = v => Math.abs(v) >= 1e4 ? v.toExponential(3) : +v.toFixed(3);
+    for (const k of changed) { const a = num(before[k]), b = num(ps[k]); log(`  ${k.padEnd(18)} ${String(f(a)).padStart(10)} → ${String(f(b)).padEnd(10)} ${a ? `(${b >= a ? '+' : ''}${((b / a - 1) * 100).toFixed(1)}%)` : ''}`); }
+    if (!changed.length) log('  (no combat stats change)');
+  }
   log(`Simulation: ${threads} threads · seed ${seed} · ${fixedFights ? `${fixedFights} fights each` : `target ±${Math.round(precision * 100)}% · stop if 50% time > ${horizonLabel} · ${timeLimitS} s limit per sketch`}`);
   log('');
 };
@@ -110,7 +126,7 @@ if (flag('list')) {
   process.exit(0);
 }
 
-const pool = new Pool(threads, { savePath, engineDir, slot, keepCombatLog: flag('keep-combat-log') });
+const pool = new Pool(threads, { savePath, engineDir, slot, keepCombatLog: flag('keep-combat-log'), assumeMaxed });
 const sim = (enemyId, erased, extra = {}) => pool.simulate({
   enemyId, erased, speedup, overrides, seed, capMs: capMin * 60e3, fixedFights,
   targetRelErr: precision, horizonS: horizonH * 3600, timeLimitS, ...extra,
@@ -137,7 +153,7 @@ if (flag('plan')) {
   // (for those, the times are time to your next win).
   const maxV = baseline.fundamentals.maxVictories;
   const wins = id => baseline.sketchVictories?.[id] || 0;
-  const unbeaten = id => table[id] && wins(id) < maxV;
+  const unbeaten = id => table[id] && wins(id) < maxV && !assumeMaxed.includes(id);
   const sectionOf = {};
   const targets = [];
   const addSection = (list, sec) => { for (const id of list) if (unbeaten(id) && !(id in sectionOf)) { sectionOf[id] = sec; targets.push(id); } };
@@ -151,8 +167,14 @@ if (flag('plan')) {
   if (artistAvailable) { targets.push(ARTIST_ID); sectionOf[ARTIST_ID] = 'artist'; }
   const sectionTitle = {};
   const usesAllowed = 1 + (baseline.fundamentals.preciseEraserUses || 0);
-  const compareEraser = baseline.preciseEraserUnlocked || flag('eraser-whatif');
-  if (compareEraser) log(`Precise Eraser: ${baseline.preciseEraserUnlocked ? 'unlocked' : 'not unlocked (what-if via --eraser-whatif)'} · ${baselineErased.size}/${usesAllowed} used this run${baselineErased.size ? ` (${[...baselineErased].map(name).join(', ')})` : ''}`);
+  // With eraser uses left: each sketch with and without it, side by side. With none left (or not
+  // unlocked): one table of each sketch as it stands, erased sketches with the eraser.
+  const unlocked = baseline.preciseEraserUnlocked;
+  const usesLeft = Math.max(0, usesAllowed - baselineErased.size);
+  const compareEraser = (unlocked && usesLeft > 0) || flag('eraser-whatif');
+  const usedNote = `${baselineErased.size}/${usesAllowed} used this run${baselineErased.size ? ` (${[...baselineErased].map(name).join(', ')})` : ''}`;
+  if (compareEraser) log(`Precise Eraser: ${unlocked ? 'unlocked' : 'not unlocked (what-if via --eraser-whatif)'} · ${usedNote}`);
+  else if (unlocked) log(`Precise Eraser: ${usedNote} · no uses left, so each sketch is shown as it stands (--eraser-whatif to compare anyway).`);
   else log('Precise Eraser not unlocked in this save: eraser comparison skipped (--eraser-whatif to force it).');
   const count = sec => targets.filter(id => sectionOf[id] === sec).length;
   log(flag('all')
@@ -183,7 +205,8 @@ if (flag('plan')) {
   if (!compareEraser) {
     const c = 'sketch'.padEnd(26) + 'win/fight'.padStart(10) + '50%'.padStart(16) + '90%'.padStart(12) + '99%'.padStart(12) + 'fights'.padStart(11) + 'secs'.padStart(7);
     log(c); log('─'.repeat(c.length));
-    printSections(r => { const w = r.without; log(name(r.id).slice(0, 25).padEnd(26) + pct(w.p).padStart(10) + q50Cell(w).padStart(16) + qCell(w, 90).padStart(12) + qCell(w, 99).padStart(12) + w.n.toLocaleString().padStart(11) + w.seconds.toFixed(1).padStart(7) + '  ' + flags(w)); });
+    const label = id => baselineErased.has(id) ? `${name(id).slice(0, 16)} (erased)` : name(id).slice(0, 25);
+    printSections(r => { const w = r.without; log(label(r.id).padEnd(26) + pct(w.p).padStart(10) + q50Cell(w).padStart(16) + qCell(w, 90).padStart(12) + qCell(w, 99).padStart(12) + w.n.toLocaleString().padStart(11) + w.seconds.toFixed(1).padStart(7) + '  ' + flags(w)); });
     log(''); legend(rows.map(r => r.without));
     await done();
   }

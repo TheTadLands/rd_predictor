@@ -13,7 +13,7 @@ function disableCombatLog(rec) {
   rec.batchPublication = (fn) => fn();
 }
 
-export async function loadEngine({ savePath, engineDir, slot = 1, keepCombatLog = false }) {
+export async function loadEngine({ savePath, engineDir, slot = 1, keepCombatLog = false, assumeMaxed = [] }) {
   installSaveBridge(savePath, slot);
   const g = await locateGame(engineDir); // finds each piece by what it is, not its minified name
   if (!keepCombatLog) disableCombatLog(g.recorder);
@@ -38,7 +38,33 @@ export async function loadEngine({ savePath, engineDir, slot = 1, keepCombatLog 
   const hidden = new Set(s.showHiddenSketches ? [] : (s.hiddenSketches ?? []));
   const ids = l => l.filter(x => !hidden.has(x.id)).map(x => x.id);
   const gallery = { visible: ids(list.slice(0, cut)), beyond: ids(list.slice(cut)), masterOrder: master.map(x => x.id), lookahead: s.fundamentals.lookahead };
-  return { store, table, blockedWrites, baseline: s, deathCooldownSeconds, gallery };
+  // What-if: grant these sketches' remaining victories, as Showdown would (in memory only).
+  const assumeMaxedNow = id => grantVictoriesToMax(store, g, id);
+  for (const id of assumeMaxed) assumeMaxedNow(id);
+  return { store, table, blockedWrites, baseline: s, deathCooldownSeconds, gallery, assumeMaxedNow };
+}
+
+// Adds a sketch's remaining victories up to the max, with their stat rewards, through the same
+// function the game uses for Showdown: reward decay, boosters and universe multipliers apply, and
+// your stats are recomputed as the game does. Currency rewards are left out (spending them is up
+// to you). Returns the number of victories added.
+export function grantVictoriesToMax(store, g, id) {
+  const st = store.getState(), sketch = g.sketchTable[id];
+  if (!sketch) throw new Error(`Unknown sketch "${id}"`);
+  const have = st.sketchVictories?.[id] || 0, add = st.fundamentals.maxVictories - have;
+  if (add <= 0) return 0;
+  const rd = st.fundamentals.rewardDecay;
+  const decay = typeof rd?.toNumber === 'function' ? rd.toNumber() : rd || 1;
+  const immune = name => !!g.statDefs[name]?.isDecayImmune;
+  const weight = g.rewardSpan(have, add, decay);
+  const immuneWeight = decay !== 1 && sketch.rewards.some(r => immune(r.statName)) ? g.rewardSpan(have, add, 1) : weight;
+  const stats = {};
+  for (const r of sketch.rewards) {
+    const gain = r.amount.times(immune(r.statName) ? immuneWeight : weight);
+    stats[r.statName] = stats[r.statName] ? stats[r.statName].plus(gain) : gain;
+  }
+  st.processCombatRewards(id, add, stats, {}, 0, 'showdown');
+  return add;
 }
 
 // The Artist isn't in the sketch table until challenged: the game builds it per universe
