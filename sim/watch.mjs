@@ -51,7 +51,8 @@ let last = null, lastEnd = 0, child = null, lastMtime = 0, pending = null;
 function run(reason, snap) {
   process.stdout.write(`\n⟳ ${clock()} · ${reason} · simulating …\n`);
   let out = '';
-  child = spawn(process.execPath, [cli, ...planArgs], { stdio: ['ignore', 'pipe', 'pipe'] });
+  // Pass the window's current width on, so rd plan picks a layout that fits (resizing adapts next run).
+  child = spawn(process.execPath, [cli, ...planArgs], { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, COLUMNS: String(process.stdout.columns || process.env.COLUMNS || '') } });
   child.stdout.on('data', d => { out += d; });
   child.stderr.on('data', d => { out += d; });
   child.on('close', code => {
@@ -62,7 +63,7 @@ function run(reason, snap) {
     if (code !== 0 && !last) { process.stdout.write(out); process.exit(1); }  // e.g. a typo in the options
     last = snap;
     process.stdout.write('\x1b[2J\x1b[H');
-    process.stdout.write(`rd watch · updated ${clock()} (${reason}) · reruns after a win, meditation change or new redraw · Ctrl+C to stop\n\n${out}`);
+    process.stdout.write(`rd watch · updated ${clock()} (${reason}) · Ctrl+C to stop\nReruns after a win, a meditation change or a new redraw.\n\n${out}`);
   });
 }
 

@@ -147,8 +147,12 @@ const fresh = (t) => ({
   isInFlowState: false,
 });
 
+// Computed in the game's big-number type: HP can exceed what a plain number holds.
+const hpLeft = (cs, t) => Math.min(1, Math.max(0, cs.currentEnemyHp.div(t.enemyMaxHp).toNumber()));
+
 // Runs one fight to completion in simulated time. Returns { win, ms } (game-time ms, already
-// scaled by time acceleration / speedup, i.e. what you would see on screen).
+// scaled by time acceleration / speedup, i.e. what you would see on screen); losses also carry
+// left: the enemy's HP left as a fraction of its starting HP (how close the fight came).
 export function runFight(store, template, capMs) {
   const start = template.startTime;
   // Fight state is swapped directly on the live state object rather than via setState: the combat
@@ -163,12 +167,12 @@ export function runFight(store, template, capMs) {
     if (st !== live) throw new Error('Store state was replaced during a fight');
     const cs = st.combatState;
     if (cs.currentEnemyHp.lte(0)) return { win: true, ms: cs.processedCombatTime - start };
-    if (cs.currentPlayerHp.lte(0)) return { win: false, ms: cs.processedCombatTime - start };
+    if (cs.currentPlayerHp.lte(0)) return { win: false, ms: cs.processedCombatTime - start, left: hpLeft(cs, template) };
     const r = st.consolidateCombatTick(horizon, false);
     if (!r.combatState || r.combatState.processedCombatTime >= horizon) {
       const c = r.combatState || cs;
       if (c.currentEnemyHp.lte(0)) return { win: true, ms: c.processedCombatTime - start };
-      if (c.currentPlayerHp.lte(0)) return { win: false, ms: c.processedCombatTime - start };
+      if (c.currentPlayerHp.lte(0)) return { win: false, ms: c.processedCombatTime - start, left: hpLeft(c, template) };
       return { win: false, ms: capMs, timeout: true };
     }
     live.combatState = r.combatState;

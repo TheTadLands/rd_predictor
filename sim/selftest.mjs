@@ -5,9 +5,11 @@ import { fileURLToPath } from 'node:url';
 
 export async function runSelftest({ engineDir, savePath, slot }) {
   const checks = [];
-  const check = async (name, fn) => {
+  // optional: a failure only affects one feature (shown as ⚠); it doesn't fail the self-test, so
+  // the fight simulator can still switch to a new game build.
+  const check = async (name, fn, optional = false) => {
     try { const detail = await fn(); checks.push({ name, ok: true, detail: detail ?? '' }); return true; }
-    catch (e) { checks.push({ name, ok: false, detail: String(e?.message ?? e).split('\n').slice(0, 6).join(' ') }); return false; }
+    catch (e) { checks.push({ name, ok: false, optional, detail: String(e?.message ?? e).split('\n').slice(0, 6).join(' ') }); return false; }
   };
   const { loadEngine, makeTemplate, runFight, ARTIST_ID } = await import('./engine.mjs');
   let eng;
@@ -53,14 +55,30 @@ export async function runSelftest({ engineDir, savePath, slot }) {
     if (!(Number(t.enemyMaxHp) > 0)) throw new Error('Artist has no HP');
     return `HP ${Number(t.enemyMaxHp).toExponential(2)}`;
   });
+  await check('Brush planner matches the game (rd brushes)', async () => {
+    // The planner's own production model vs the game's Time Skip, with your current brushes, over 1 h.
+    const { locateProduction } = await import('./locate.mjs');
+    const { buildModel, simulateFixed, loadoutEffects } = await import('./brushes.mjs');
+    const s = store.getState();
+    const model = buildModel(await locateProduction(engineDir), s);
+    const mine = simulateFixed(model, loadoutEffects(model.equipped.map(id => model.brushById.get(id)).filter(Boolean)), 3600);
+    store.setState({ ...s, fundamentals: { ...s.fundamentals, timeSkipsUnlocked: 1, timeSkipDurationMinutes: 60 }, timeSkipCharges: 1 });
+    store.getState().useTimeSkip(); // in memory only
+    const t = store.getState();
+    const off = (a, b) => b.eq(0) ? (a.eq(0) ? 0 : 1) : a.minus(b).abs().div(b).toNumber();
+    const worst = Math.max(off(mine.pending, t.pendingQuintessence), ...model.rows.map((r, i) => off(mine.counts[i], t.concepts[r])));
+    store.setState(s);
+    if (!(worst < 1e-6)) throw new Error(`production differs from the game by ${(worst * 100).toPrecision(2)}%`);
+    return `1 h of production identical (pending Quintessence ${t.pendingQuintessence.toExponential(2)})`;
+  }, true);
   await check('No save writes attempted', async () => {
     if (blockedWrites.length) throw new Error(`blocked: ${[...new Set(blockedWrites)].join(', ')}`);
     return 'none';
   });
-  return { ok: checks.every(c => c.ok), checks };
+  return { ok: checks.every(c => c.ok || c.optional), checks };
 }
 
-export const formatChecks = (r) => r.checks.map(c => `  ${c.ok ? '✓' : '✗'} ${c.name}${c.detail ? `: ${c.detail}` : ''}`).join('\n');
+export const formatChecks = (r) => r.checks.map(c => `  ${c.ok ? '✓' : c.optional ? '⚠' : '✗'} ${c.name}${c.detail ? `: ${c.detail}` : ''}`).join('\n');
 
 // Stand-alone (used by the auto-sync, in its own process so two game builds never share one).
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

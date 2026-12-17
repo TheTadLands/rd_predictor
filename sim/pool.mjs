@@ -14,7 +14,18 @@ export function wilson(wins, n) {
   return [wins === 0 ? 0 : Math.max(0, c - h), wins === n ? 1 : Math.min(1, c + h)];
 }
 
-// Summary of an aggregate {n, wins, winMs, lossMs, timeouts, cooldown}.
+// Enemy HP left at your losses, from the histogram of 0.1% bins (bin i: up to i/1000 left):
+// median, the closest 1 in 100 losses, and the single closest. Values round up, so a near miss is
+// never shown as 0%. Null when there were no losses to measure.
+function hpLeftStats(hist) {
+  if (!hist) return null;
+  let total = 0; for (const c of hist) total += c;
+  if (!total) return null;
+  const at = (q) => { const k = Math.ceil(q * total); let run = 0; for (let i = 0; i < hist.length; i++) { run += hist[i]; if (run >= k) return i / (hist.length - 1); } return 1; };
+  return { losses: total, min: at(1 / total), p1: at(0.01), median: at(0.5) };
+}
+
+// Summary of an aggregate {n, wins, winMs, lossMs, timeouts, cooldown, left}.
 export function summarize(a, horizonS) {
   const p = a.n ? a.wins / a.n : 0;
   const [lo, hi] = wilson(a.wins, a.n);
@@ -37,6 +48,7 @@ export function summarize(a, horizonS) {
     q50best: quantile(hi, 0.5),
     beyondHorizon: isFinite(horizonS) && quantile(hi, 0.5) > horizonS,
     zero: a.wins === 0,
+    hpLeft: hpLeftStats(a.left),
   };
 }
 
@@ -69,7 +81,7 @@ export class Pool {
     targetRelErr = 0.10, minFights = 400, horizonS = 86400, timeLimitS = 60 }) {
     await this.ready;
     const started = performance.now();
-    const agg = { n: 0, wins: 0, winMs: 0, lossMs: 0, timeouts: 0, cooldown: 0, enemyHp: 0 };
+    const agg = { n: 0, wins: 0, winMs: 0, lossMs: 0, timeouts: 0, cooldown: 0, enemyHp: 0, left: null };
     const pending = new Map();   // batch index -> result, waiting for earlier batches
     let issued = 0, issuedFights = 0, merged = 0, inFlight = 0, stop = null, error = null, busyMs = 0;
     const sentAt = new Map();
@@ -113,6 +125,8 @@ export class Pool {
             const r = pending.get(merged); pending.delete(merged); merged++;
             agg.n += r.n; agg.wins += r.wins; agg.winMs += r.winMs; agg.lossMs += r.lossMs; agg.timeouts += r.timeouts;
             agg.cooldown = r.cooldown; agg.enemyHp = r.enemyHp;
+            if (!agg.left) agg.left = new Uint32Array(r.left.length);
+            for (let i = 0; i < r.left.length; i++) agg.left[i] += r.left[i];
             checkStop();
           }
           if (!stop && (performance.now() - started) / 1000 > timeLimitS && !fixedFights) setStop('time-limit');

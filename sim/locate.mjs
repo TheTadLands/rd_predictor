@@ -46,18 +46,46 @@ const PROBES = {
   galleryCut: f => f([{ id: 'a' }, { id: 'b' }, { id: 'c' }, { id: 'd' }], { b: 1 }, 1) === 3 && f([{ id: 'a' }], {}, 5) === 1,
 };
 
-export async function locateGame(engineDir) {
+export const locateGame = (engineDir) => locateBySignature(engineDir, SIGNATURES, PROBES, ['data-skill-tree', 'data-sketches', 'game-store']);
+
+// Pure formula helpers used by the brush planner (rd brushes). Looked up separately so a game
+// update that changes them only affects rd brushes, not the fight simulator.
+const PRODUCTION_SIGNATURES = {
+  // concept rows, bottom (produces Quintessence) to top
+  conceptRows: v => Array.isArray(v) && v.length >= 5 && v[0] === 'Graphite' && v.every(x => typeof x === 'string') && v.includes('Wax'),
+  // a concept row's production multiplier from universe effects, recycling and equipped brushes: (multiverse, currency)
+  conceptMultiplier: v => isFn(v) && v.length === 2 && /^\(\w+,\w+\)=>new \w+\(\w+\(\w+,\w+\)\)$/.test(src(v)),
+  // Quintessence multiplier from universe effects, recycling, equipped brushes and the glossary: (multiverse, glossaryMultiplier)
+  qeMultiplier: v => isFn(v) && src(v).includes('"quintessenceSquaredMultiplier"') && src(v).includes('"qe"'),
+  // bonus once the gallery is empty: (multiverse, isEmpty)
+  emptyGalleryMultiplier: v => isFn(v) && src(v).includes('emptyGalleryQuintessenceMultiplier') && src(v).length < 200,
+  // Quintessence accrual limit: output weight in softcap tier N: (tier, multiverse)
+  softcapWeight: v => isFn(v) && v.length === 2 && src(v).includes('softcapTierPenaltyMultiplier'),
+  // seconds of Quintessence accrual allowed in this universe: (multiverse, elapsedSeconds, seconds)
+  qeWindow: v => isFn(v) && v.length === 3 && src(v).includes('potentialQuintessenceCapSeconds'),
+  // universe forbids brush changes: (multiverse)
+  brushesLocked: v => isFn(v) && v.length === 1 && src(v).includes('brushChangesDisabled') && src(v).length < 150,
+  // owns a multiverse perk (e.g. second-brush-slot): (state, perkId)
+  hasPerk: v => isFn(v) && v.length === 2 && src(v).includes('easyArtistDefeats>0') && src(v).length < 100,
+};
+const PRODUCTION_PROBES = {
+  softcapWeight: f => f(0, {}) === 1 && f(1, {}) === 0.5,
+  qeWindow: f => f(null, 0, 30) === 30,
+};
+export const locateProduction = (engineDir) => locateBySignature(engineDir, PRODUCTION_SIGNATURES, PRODUCTION_PROBES, ['data-skill-tree', 'data-sketches']);
+
+async function locateBySignature(engineDir, signatures, probes, chunks) {
   const modules = {};
-  for (const chunk of ['data-skill-tree', 'data-sketches', 'game-store']) modules[chunk] = await import(chunkUrl(engineDir, chunk));
+  for (const chunk of chunks) modules[chunk] = await import(chunkUrl(engineDir, chunk));
   const found = {}, problems = [];
-  for (const [what, test] of Object.entries(SIGNATURES)) {
+  for (const [what, test] of Object.entries(signatures)) {
     const hits = [];
     for (const [chunk, mod] of Object.entries(modules)) for (const [name, value] of Object.entries(mod)) {
       let ok = false; try { ok = test(value); } catch { /* not it */ }
       if (ok) hits.push({ chunk, name, value });
     }
     if (hits.length !== 1) { problems.push(`${what}: ${hits.length ? `${hits.length} candidates (${hits.map(h => `${h.chunk}.${h.name}`).join(', ')})` : 'not found'}`); continue; }
-    if (PROBES[what]) { let ok = false; try { ok = PROBES[what](hits[0].value); } catch { /* fails */ } if (!ok) { problems.push(`${what}: found ${hits[0].chunk}.${hits[0].name} but it doesn't behave as expected`); continue; } }
+    if (probes[what]) { let ok = false; try { ok = probes[what](hits[0].value); } catch { /* fails */ } if (!ok) { problems.push(`${what}: found ${hits[0].chunk}.${hits[0].name} but it doesn't behave as expected`); continue; } }
     found[what] = hits[0].value;
   }
   if (problems.length) throw new Error(`The game's code changed in a way the simulator doesn't recognise:\n  - ${problems.join('\n  - ')}\nThe simulator needs updating for this game version (see README: When the game updates).`);

@@ -44,6 +44,7 @@ simulator runs has no way to write to it: any attempt is blocked and reported.
     rd soda tab               one sketch, by name (any capitalization; partial names work if unique)
     rd artist                 the Artist
     rd watch                  rd plan that reruns by itself after wins and meditation changes
+    rd brushes 2h30m          when to switch brushes for the most Quintessence by your next redraw
     rd scan                   quick win % against every sketch in the game
     rd list                   all sketch names
     rd help
@@ -58,6 +59,34 @@ Runs are at least a minute apart. It stops simulating a sketch once even a 50% c
 takes over an hour (instead of a day); pass `--horizon-hours` to change that. Any `rd plan`
 option works.
 
+**`rd brushes <time>`** is for the end of a redraw, once you're just letting concepts run. Give
+it the time until your next redraw, and it works out which brush to have equipped when, to end
+with the most pending Quintessence:
+
+    from   to     brush                      preset   timer (min)
+    0:00   0:24   Ink ×9.8                   "2"      now
+    0:24   0:53   Coffee ×9.2                "3"      24
+    0:53   1:27   Charcoal ×50               "4"      53
+    1:27   1:58   Wax ×15.4                  "5"      87
+    1:58   2:30   QE ×20                     "6"      118
+
+Times count from when you run it (production since the save was written is added, with the
+brush you had equipped), in 1-minute steps. "preset" names a brush preset holding that brush.
+"timer" is the X for that preset's "Equip in X minutes" (needs the advanced brush settings
+perk): load the first preset, then start the other timers straight away, since they count from
+when you start them. Below the table, the result is compared with keeping your best single
+brush, and your current one, the whole time. The time can be written as `2h30m`, `2h30m30s`,
+`90m`, `1.5h`, `1d` or `2:30` (h:mm); a bare number is rejected, since it could mean minutes or
+seconds. With two brush slots unlocked it plans pairs.
+
+Only prestige effects count: concept production and Quintessence (`qe`). Currency reward effects
+are ignored, and so is currency gained while idle: milestones are assumed to stay where they
+are, as they do at the end of a redraw. The plan typically pushes production down the concept
+chain (higher rows first) and ends on a Quintessence brush, since a boost to a high row pays off
+only once it has trickled down to Graphite. The production maths is the game's, re-implemented;
+`rd selftest` checks it against the game's own Time Skip (identical results), so if a game
+update changes it, the self-test says so.
+
 Useful options (add after the command, e.g. `rd plan --speedup`):
 
     --speedup               assume battle speedup is active (default: off, the slower case)
@@ -66,6 +95,7 @@ Useful options (add after the command, e.g. `rd plan --speedup`):
     --precision 0.05        tighter estimates (default 0.10 = ±10%); takes up to ~4× longer
     --time-limit 300        seconds of simulation per sketch before stopping (default 60)
     --threads 4             CPU threads to use (default: half of your CPU's threads)
+    --width 109             lay out for this many columns (default: your window's width)
     --assume-maxed <sketch> what-if: as if you already had all of a sketch's victories and their
                             stat rewards (e.g. --assume-maxed "erased face"); can be repeated
     --set attack=5e5        what-if: pretend a stat has this value; can be repeated
@@ -99,9 +129,9 @@ The header shows what the run is based on: game version, save slot, when the gam
 save (e.g. "save from 2026-12-13 21:41:21 (51 s ago)"), universe, time
 acceleration, battle speedup, death cooldown (from Swift Recovery), and your effective stats.
 
-    sketch          win/fight       50%       90%       99%     fights   secs
-    Drowned Cliche      0.76%  23.4 min  77.7 min     2.6 h    201,750   11.0
-    Loading Bar            0%  > 24.2 h   > 3.3 d   > 6.7 d     29,750    1.0
+    sketch          win/fight       50%       90%       99%     fights   secs      HP left
+    Drowned Cliche      0.76%  23.4 min  77.7 min     2.6 h    201,750   11.0    48% / 12%
+    Loading Bar            0%  > 24.2 h   > 3.3 d   > 6.7 d     29,750    1.0    81% / 64%
 
 - **win/fight**: chance of winning a single fight.
 - **50% / 90% / 99%**: grinding back to back (fight, death cooldown, fight, …), the time by
@@ -109,16 +139,29 @@ acceleration, battle speedup, death cooldown (from Swift Recovery), and your eff
   you're unlucky. For sketches you've already beaten, it's the time to your next win.
 - **> X**: takes at least X, likely longer. A sketch stops being simulated once it's clearly
   over a day even for the 50% chance, since that's longer than a redraw normally lasts.
-- **±N%** after a 50% time: that row is less precise than the usual ±10%.
-- **⏱ time limit**: that sketch used its full simulation time; raise `--time-limit` for more.
+- **±N%** after a 50% time: that row is less precise than the usual ±10% (it used its whole
+  `--time-limit`; raise that for more).
 - **⚠ N fights > 30 min**: some fights ran past 30 minutes and were counted as losses.
 - **fights / secs**: how many fights were simulated, and how long that took.
+- **HP left** (typical / closest 1%): how close you are to a sketch you rarely or never beat
+  (under 5% win/fight). It's the sketch's HP left when you lose: at a typical loss, and at
+  your best 1 in 100 losses. "81% / 64%" means you're far off; "20% / 3%" means you're
+  close, and a little more attack or HP should get you there. In the side-by-side eraser
+  view it's in the no-eraser half; the eraser halves the sketch's HP, so a typical loss
+  under 50% suggests the eraser would make it winnable. `rd <sketch>` also shows the single
+  closest loss. For a sketch you've erased, it's measured against its erased (halved) HP,
+  since that's the fight you'd actually be in.
 
 Only the first win matters for unbeaten sketches: after that, Showdown can grant further
 victories without fighting.
 
 **Precise Eraser**: while you have eraser uses left this run, `rd plan` shows two tables side
-by side, each sketch with and without the eraser, so you can see where it helps most. Once
+by side, each sketch with and without the eraser, so you can see where it helps most. Sketches
+you already beat in every simulated fight show "(already 100%)" on the eraser side instead,
+since the eraser can't improve on that. That table needs a window 140 columns wide; in a
+narrower one (e.g. a vertical monitor) each sketch gets two lines instead, the second
+("with eraser") underneath, with fights and seconds for each, and no second line for sketches
+already at 100%. Notes under the tables wrap to the window. Once
 they're all used, it shows one table of each sketch as it stands: the sketches you erased
 (marked "(erased)") with the eraser, the rest without. `--eraser-whatif` brings back the
 side-by-side view. The line above the table shows how many uses you've spent and on which sketches.
@@ -188,3 +231,13 @@ new game version. `rd selftest` shows which part failed.
   sketches in this redraw, in master-list order, hidden sketches removed, including those past
   your lookahead; the Artist last.
 - **Speed**: about 15k fights per second per thread.
+- **rd brushes** (`sim/brushes.mjs`): each concept row with a milestone produces the row below at
+  count × (milestone multiplier × concept boost × universe/recycling/brush multiplier × …) per
+  game-second, and Graphite produces raw Quintessence. With brushes fixed for a step, one step
+  is an exact linear map of the row counts (the chain's polynomial solution, as the game
+  computes it). Pending Quintessence passes the raw output through the accrual limit, whose
+  weight depends only on the pending amount, so the result depends only on the total raw output.
+  The plan maximises that exactly: coordinate ascent over the loadout of each step, using
+  backward "value of one more of each row" vectors. Fixed multipliers come from the game's own
+  formula helpers (found by content, like the rest); the chain and the accrual limit are
+  re-implemented and checked against the game's Time Skip in `rd selftest`.
