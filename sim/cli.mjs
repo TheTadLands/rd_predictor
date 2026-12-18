@@ -323,7 +323,7 @@ if (flag('plan')) {
     });
     const shown = rows.flatMap(r => [r.without, r.withE]).filter(x => x && !x.na && !x.skipped);
     log(''); legend(shown);
-    note('"with eraser": the same sketch with the Precise Eraser. No such line: you already won every simulated fight without it (so it wasn\'t simulated), or the game doesn\'t allow the eraser on it (the Artist, or a rarity it can\'t be used on: it works on ${eraserRarities.join(', ')}).');
+    note(`"with eraser": the same sketch with the Precise Eraser. No such line: you already won every simulated fight without it (so it wasn't simulated), or the game doesn't allow the eraser on it (the Artist, or a rarity it can't be used on: it works on ${eraserRarities.join(', ')}).`);
     note(`(Two lines per sketch because the window is ${width} columns wide; side by side needs ${SIDE_BY_SIDE_WIDTH}.)`);
     await done();
   }
