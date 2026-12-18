@@ -124,6 +124,11 @@ for (const id of assumeMaxed) {
   maxedAdded[id] = assumeMaxedNow(id);
 }
 const baselineErased = new Set(baseline.erasedSketchIds);
+// Rarities the game offers the Precise Eraser on (the gallery card's rule): Scrap, Rough and Framed,
+// plus Opus / Masterpiece with the Opus Eraser / Masterpiece Eraser skills. Never the Artist.
+const eraserRarities = ['scrap', 'rough', 'framed', ...(baseline.fundamentals.opusEraser > 0 ? ['opus'] : []), ...(baseline.fundamentals.masterpieceEraser > 0 ? ['masterpiece'] : [])];
+const eraserAllowed = id => id !== ARTIST_ID && eraserRarities.includes(table[id]?.rarity);
+const rarityName = id => { const r = table[id]?.rarity ?? 'artist'; return r[0].toUpperCase() + r.slice(1); };
 // Apply the simulated speedup setting (--speedup, default off) here too, as the workers do: the
 // game treats speedup as active whenever the save has time left on it, which would otherwise make
 // the header's death cooldown follow the in-game state instead of the simulation.
@@ -276,9 +281,9 @@ if (flag('plan')) {
     let without, withE = null;
     try {
       without = await sim(id, compareEraser ? false : undefined);
-      // The eraser is a gallery-card tool; the Artist isn't offered it, so no comparison there.
-      // Skipped when every fight was already won without it: the eraser can't improve on that.
-      if (compareEraser) withE = id === ARTIST_ID ? { na: true } : without.wins === without.n ? { skipped: true } : await sim(id, true);
+      // Only rarities the game lets you erase (never the Artist) get an eraser run. Skipped when
+      // every fight was already won without it: the eraser can't improve on that.
+      if (compareEraser) withE = !eraserAllowed(id) ? { na: true } : without.wins === without.n ? { skipped: true } : await sim(id, true);
     } catch { continue; }
     rows.push({ id, section: sectionOf[id], without, withE });
   }
@@ -318,7 +323,7 @@ if (flag('plan')) {
     });
     const shown = rows.flatMap(r => [r.without, r.withE]).filter(x => x && !x.na && !x.skipped);
     log(''); legend(shown);
-    note('"with eraser": the same sketch with the Precise Eraser. No such line: you already won every simulated fight without it (so it wasn\'t simulated), or it\'s the Artist.');
+    note('"with eraser": the same sketch with the Precise Eraser. No such line: you already won every simulated fight without it (so it wasn\'t simulated), or the game doesn\'t allow the eraser on it (the Artist, or a rarity it can\'t be used on: it works on ${eraserRarities.join(', ')}).');
     note(`(Two lines per sketch because the window is ${width} columns wide; side by side needs ${SIDE_BY_SIDE_WIDTH}.)`);
     await done();
   }
@@ -327,7 +332,7 @@ if (flag('plan')) {
   log(c); log('─'.repeat(c.length));
   printSections(r => {
     const left = name(r.id).slice(0, 25).padEnd(26) + pct(r.without.p).padStart(10) + three(r.without) + closeCell(r.without).padStart(15) + ' │ ';
-    if (r.withE.na) { log(left + '(eraser not applicable)'.padStart(48) + '  ' + flags(r.without)); return; }
+    if (r.withE.na) { log(left + (r.id === ARTIST_ID ? '(eraser not applicable)' : `(eraser not usable on ${rarityName(r.id)})`).padStart(10 + 16) + '  ' + flags(r.without)); return; }
     if (r.withE.skipped) { log(left + '(already 100%)'.padStart(10 + 16) + '  ' + flags(r.without)); return; }
     log(left + pct(r.withE.p).padStart(10) + three(r.withE) + '  ' + [flags(r.without), flags(r.withE)].filter(Boolean).join(' '));
   });
@@ -338,6 +343,7 @@ if (flag('plan')) {
 
 // single sketch
 const enemyId = findSketch(opt('enemy', ''), 'Sketch');
+if (flag('eraser') && !eraserAllowed(enemyId)) fail(enemyId === ARTIST_ID ? "The Precise Eraser can't be used on the Artist." : `The game doesn't let you use the Precise Eraser on ${rarityName(enemyId)} sketches${eraserRarities.length < 5 ? ` (it works on ${eraserRarities.join(', ')}; Opus and Masterpiece need the Opus / Masterpiece Eraser skills)` : ''}.`);
 header();
 const r = await sim(enemyId, flag('eraser') ? true : flag('no-eraser') ? false : undefined);
 const e = { name: name(enemyId), rarity: table[enemyId]?.rarity ?? 'artist' };

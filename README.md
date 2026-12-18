@@ -161,7 +161,10 @@ you already beat in every simulated fight show "(already 100%)" on the eraser si
 since the eraser can't improve on that. That table needs a window 140 columns wide; in a
 narrower one (e.g. a vertical monitor) each sketch gets two lines instead, the second
 ("with eraser") underneath, with fights and seconds for each, and no second line for sketches
-already at 100%. Notes under the tables wrap to the window. Once
+already at 100%. The eraser side is only simulated where the game lets you use it: Scrap,
+Rough and Framed sketches, plus Opus / Masterpiece once you have the Opus Eraser /
+Masterpiece Eraser skills (never the Artist); other rows show "(eraser not usable on
+Opus)", and `rd <sketch> --eraser` refuses them. Notes under the tables wrap to the window. Once
 they're all used, it shows one table of each sketch as it stands: the sketches you erased
 (marked "(erased)") with the eraser, the rest without. `--eraser-whatif` brings back the
 side-by-side view. The line above the table shows how many uses you've spent and on which sketches.
